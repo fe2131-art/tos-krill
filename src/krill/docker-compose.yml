@@ -1,0 +1,191 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Krill v0.16.2 is an RPKI Certificate
+    # Authority and Publication Server by
+    # NLnet Labs: manage CAs, ROAs, ASPAs
+    # and BGPsec router certificates for
+    # your IP resources and publish the
+    # signed objects, in a single container
+    # on this NAS. Packaged from the
+    # upstream author's own Docker Hub image
+    # nlnetlabs/krill:v0.16.2, version-
+    # pinned for amd64 and arm64 (verified
+    # from the Docker Hub and registry
+    # APIs), not latest. One container, no
+    # external database. Licence: MPL-2.0
+    # (upstream LICENSE bundled verbatim as
+    # upstream-LICENSE.txt); the Krill and
+    # NLnet Labs names belong to their
+    # owners and are not used to endorse
+    # this package.
+    image: nlnetlabs/krill:v0.16.2
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # The TOS data folder is mounted at
+    # /var/krill/data, the image's own data
+    # directory. On first start the wrapper
+    # below seeds krill.conf into it with
+    # mode 600 and a randomly generated
+    # admin token, and never overwrites it
+    # afterwards. Open data/krill.conf with
+    # the NAS file manager, copy the
+    # admin_token value and use it to log
+    # in to the web UI. No default or
+    # packaged credential exists, and the
+    # token is never printed to the
+    # container log: the upstream image
+    # entrypoint generates a fresh token on
+    # every start and announces it in the
+    # log, so this package deliberately
+    # bypasses that entrypoint and starts
+    # krill directly with the seeded
+    # config, which also keeps the token
+    # stable across restarts. The whole
+    # data folder holds the CA keys and
+    # state, the generated self-signed TLS
+    # key pair under data/ssl and the
+    # publication repository under
+    # data/repo: anyone who can read the
+    # folder can impersonate your CA, so
+    # protect and back it up, and deleting
+    # the folder deletes the CA
+    # (disclosed in all 26 languages).
+    # For real RPKI use you must also set
+    # service_uri in krill.conf to your
+    # public HTTPS URI and arrange parent
+    # CA and publication server
+    # relationships with your RIR or
+    # upstream. The embedded publication
+    # server serves RRDP over this same
+    # HTTPS port; rsync publication needs
+    # an external rsync daemon serving the
+    # data/repo/rsync folder, which is not
+    # included in this package.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/var/krill/data
+    # HTTPS port only (3000 inside the
+    # container, the image's own port):
+    # open https://<NAS>:19009/ . Krill
+    # serves HTTPS with a self-signed
+    # certificate it generates on first
+    # start (https_mode = "generate" in the
+    # seeded krill.conf), so the browser
+    # warns until you accept it or replace
+    # data/ssl/cert.pem and data/ssl/key.pem
+    # with your own pair. Authentication:
+    # the web UI and API require the admin
+    # token from krill.conf; only the
+    # Prometheus /metrics endpoint is
+    # unauthenticated, and CA and publisher
+    # details are hidden in it by the
+    # seeded config. Keep this port on a
+    # trusted LAN or behind your own
+    # reverse proxy or VPN; do not expose
+    # the admin UI to the internet. Only
+    # this one host port is published.
+    ports:
+      - "19009:3000"
+    # Third-party API disclosure: Krill
+    # contacts nothing until you configure
+    # it. Once you set up parent CAs or
+    # publishers it exchanges certificates
+    # and publication messages with the
+    # parent CA and publication server you
+    # configured, over HTTPS (RFC 6492 and
+    # RFC 8181), and hostnames are
+    # resolved through your configured DNS
+    # resolver. The upstream RIPE RIS
+    # whois download for the BGP analyser
+    # (www.ris.ripe.net, hourly by default)
+    # is disabled in the seeded krill.conf
+    # (bgp_riswhois_enabled = false); turn
+    # it on there only if you want that
+    # data fetched. No analytics,
+    # telemetry or version checks are sent.
+    # This is disclosed in the .lang in
+    # all 26 languages.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - no_proxy=127.0.0.1,localhost
+      - HOME=/var/krill/data
+    # Runs as the unprivileged user
+    # 1012:1012 from the start; no root
+    # phase. That is the krill user the
+    # upstream image itself creates for
+    # non-root operation (its default root
+    # start is only for backward
+    # compatibility): krill only reads its
+    # world-readable program files, writes
+    # only inside the app data folder and
+    # listens on the unprivileged port
+    # 3000, so no root operation is needed.
+    # The seeded config disables the unix
+    # command socket, whose default path
+    # /run/krill/krill.sock would need a
+    # root-owned directory; the UI and API
+    # over HTTPS are unaffected. No
+    # privileged mode, host networking,
+    # devices or docker socket are needed.
+    user: "1012:1012"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        mkdir -p /var/krill/data
+        if [ ! -f /var/krill/data/krill.conf ]; then
+          umask 077
+          token=$(openssl rand -hex 32)
+          cat > /var/krill/data/krill.conf <<EOF
+        # Krill configuration, seeded on first start and never
+        # overwritten afterwards. The admin_token below was
+        # randomly generated for this installation: use it to
+        # log in to the web UI, keep this file secret, and back
+        # it up together with the whole data folder, which
+        # holds your CA keys and state. For real RPKI use, set
+        # service_uri to your public HTTPS URI, for example:
+        # service_uri = "https://rpki.example.net/"
+        # and arrange parent CA and publication server
+        # relationships with your RIR or upstream, then restart
+        # the app. The RIPE RIS whois download for the BGP
+        # analyser is disabled below; set
+        # bgp_riswhois_enabled = true only if you want Krill
+        # to fetch that data from www.ris.ripe.net hourly.
+        ip = "0.0.0.0"
+        port = 3000
+        storage_uri = "/var/krill/data/"
+        log_type = "stderr"
+        log_level = "info"
+        https_mode = "generate"
+        unix_socket_enabled = false
+        bgp_riswhois_enabled = false
+        metrics_hide_ca_details = true
+        metrics_hide_publisher_details = true
+        admin_token = "$token"
+        EOF
+          chmod 600 /var/krill/data/krill.conf
+          umask 022
+          echo "seeded krill.conf with a randomly generated admin token (not printed here); read admin_token from data/krill.conf in the app data folder"
+        fi
+        exec krill -c /var/krill/data/krill.conf
+    healthcheck:
+      # Real probe with the image's own
+      # openssl: an HTTPS GET of /metrics,
+      # which Krill serves unauthenticated
+      # with the self-signed certificate,
+      # checking for its server start
+      # metric. The proxy variables are
+      # unset first for consistency with the
+      # other probes in this series.
+      test: ["CMD-SHELL", "unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY; printf 'GET /metrics HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\n\\r\\n' | openssl s_client -connect 127.0.0.1:3000 -quiet 2>/dev/null | grep -q krill_server_start || exit 1"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+x-app-meta:
+  web:
+    port: 19009
+    protocol: https
